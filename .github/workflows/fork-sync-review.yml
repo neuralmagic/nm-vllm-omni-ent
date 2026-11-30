@@ -68,10 +68,12 @@ jobs:
             PR_NUMBER="$EVENT_PR_NUMBER"
           fi
 
-          echo "new_fork=${NEW_FORK}" >> "$GITHUB_OUTPUT"
-          echo "old_fork=${OLD_FORK}" >> "$GITHUB_OUTPUT"
-          echo "new_upstream=${NEW_UPSTREAM}" >> "$GITHUB_OUTPUT"
-          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+          {
+            echo "new_fork=${NEW_FORK}"
+            echo "old_fork=${OLD_FORK}"
+            echo "new_upstream=${NEW_UPSTREAM}"
+            echo "pr_number=${PR_NUMBER}"
+          } >> "$GITHUB_OUTPUT"
 
           echo "::notice::Sync review: ${OLD_FORK} → ${NEW_FORK} (upstream ${NEW_UPSTREAM})"
 
