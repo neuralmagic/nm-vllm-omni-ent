@@ -16,6 +16,12 @@ tip: `midstream/`, the three UBI Dockerfiles, `docker-bake.hcl`, and the
 Midstream-owned `.github/` surface. Automatic Omni dispatches use
 `nm-cicd:sync-v0.34.0` rather than the historical feature branch.
 
+The candidate tree was constructed from the immutable upstream tag without
+merging the old downstream tree. Before publication, an `ours`-strategy merge
+records `main` as ancestry solely so the replacement-tree sync can merge through
+the protected-branch PR workflow; that merge imports no files or content from
+`main`.
+
 ## Carry disposition
 
 The previous sync inventory was discovered with the transition-safe equivalent
