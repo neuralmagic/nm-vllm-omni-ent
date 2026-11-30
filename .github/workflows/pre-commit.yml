@@ -32,7 +32,21 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          git diff -z --name-only --diff-filter=ACMR "$BASE_SHA...$HEAD_SHA" -- tests \
+          TEST_DIFF_BASE="$BASE_SHA"
+          SYNC_VERSION="$(cat midstream/vllm-version 2>/dev/null || true)"
+          SYNC_MANIFEST="midstream/sync-manifests/${SYNC_VERSION}.yaml"
+          if [[ -f "$SYNC_MANIFEST" ]]; then
+            UPSTREAM_SHA="$(awk '
+              /^upstream:$/ { in_upstream = 1; next }
+              in_upstream && /^  commit:/ { print $2; exit }
+              in_upstream && /^[^ ]/ { exit }
+            ' "$SYNC_MANIFEST")"
+            if [[ -n "$UPSTREAM_SHA" ]] && git merge-base --is-ancestor "$UPSTREAM_SHA" "$HEAD_SHA"; then
+              TEST_DIFF_BASE="$UPSTREAM_SHA"
+              echo "Replacement-tree sync: checking tests changed since upstream $UPSTREAM_SHA"
+            fi
+          fi
+          git diff -z --name-only --diff-filter=ACMR "$TEST_DIFF_BASE...$HEAD_SHA" -- tests \
             | xargs -0 -r python tools/pre_commit/check_test_marks.py
       - uses: pre-commit/action@v3.0.1
         # Don't run historical-debt hooks against the whole tree in CI yet.
