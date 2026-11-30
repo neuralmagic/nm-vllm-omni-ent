@@ -6,7 +6,7 @@ upstream:
 replay:
   kind: commit
   commits:
-    - 6535da5688c5508c1b1421e7481004e22aac89d9
+    - ff81e50ac350666ce70f08792d294d08efda9abb
 validation:
   - Verify fa3-fwd is absent from the wheel and runtime environment.
   - Run FA2, FA3, dense output/LSE, and distributed ring output/LSE parity checks.
