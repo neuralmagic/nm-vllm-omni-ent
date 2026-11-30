@@ -90,9 +90,9 @@ If you have nm-cicd access, you can trigger builds directly:
 ```bash
 # Step 1: vLLM wheel
 gh workflow run build-whl.yml --repo neuralmagic/nm-cicd \
-  --ref vllm-omni-build \
+  --ref sync-v0.34.0 \
   -f repo=neuralmagic/nm-vllm-ent \
-  -f branch=main \
+  -f branch=sync-v0.34.0 \
   -f target_device=cuda \
   -f python=3.12.5 \
   -f build_label=k8s-a100-build-13-0 \
@@ -101,9 +101,9 @@ gh workflow run build-whl.yml --repo neuralmagic/nm-cicd \
 
 # Step 2: vllm-omni wheel (use VLLM_RUN_ID from step 1)
 gh workflow run build-whl.yml --repo neuralmagic/nm-cicd \
-  --ref vllm-omni-build \
+  --ref sync-v0.34.0 \
   -f repo=neuralmagic/nm-vllm-omni-ent \
-  -f branch=main \
+  -f branch=sync-v0.34.0 \
   -f target_device=cuda \
   -f python=3.12.5 \
   -f build_label=k8s-a100-build-13-0 \
@@ -113,9 +113,9 @@ gh workflow run build-whl.yml --repo neuralmagic/nm-cicd \
 
 # Step 3: Docker image (use both run IDs)
 gh workflow run build-image.yml --repo neuralmagic/nm-cicd \
-  --ref vllm-omni-build \
+  --ref sync-v0.34.0 \
   -f repo=neuralmagic/nm-vllm-omni-ent \
-  -f branch=main \
+  -f branch=sync-v0.34.0 \
   -f target_device=cuda \
   -f build_label=ibm-wdc-k8s-h100-dind \
   -f run_id=<OMNI_RUN_ID> \

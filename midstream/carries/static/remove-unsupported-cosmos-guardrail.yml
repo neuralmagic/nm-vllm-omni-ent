@@ -6,7 +6,7 @@ upstream:
 replay:
   kind: commit
   commits:
-    - 7cf200dfa3f7f91ff4adafc036b1bbb388d2ed84
+    - ff81e50ac350666ce70f08792d294d08efda9abb
 validation:
   - Verify the wheel dependency metadata contains neither cosmos-guardrail nor retinaface-py.
   - Run the supported RHAI vLLM-Omni model smoke suite.

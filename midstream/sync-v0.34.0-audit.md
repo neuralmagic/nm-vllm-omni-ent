@@ -1,0 +1,79 @@
+# vLLM-Omni v0.34.0 Midstream sync audit
+
+## Immutable inputs
+
+- Upstream tag: `v0.34.0`
+- Upstream commit: `06a28821a7f72bdb436c3df656b10f67fded0846`
+- Previous released downstream: `v0.30.0+rhaiv.4`
+- Previous released commit: `0ad64463b14feaf2133c19126a143badfe981ee3`
+- Infrastructure replay source: `main` at `5d192a218518c8c63b8c88cd14802a0ed9b5003a`
+- Paired base-vLLM wheel run: `44125752574` from `nm-vllm-ent:sync-v0.34.0`
+
+## Infrastructure replay
+
+Restored the reviewed Midstream integration surface from the preserved `main`
+tip: `midstream/`, the three UBI Dockerfiles, `docker-bake.hcl`, and the
+Midstream-owned `.github/` surface. Automatic Omni dispatches use
+`nm-cicd:sync-v0.34.0` rather than the historical feature branch.
+
+The candidate tree was constructed from the immutable upstream tag without
+merging the old downstream tree. Before publication, an `ours`-strategy merge
+records `main` as ancestry solely so the replacement-tree sync can merge through
+the protected-branch PR workflow; that merge imports no files or content from
+`main`.
+
+## Carry disposition
+
+The previous sync inventory was discovered with the transition-safe equivalent
+of:
+
+```jql
+project IN (INFERENG, RHAI)
+AND component = "INFERENG Midstream"
+AND labels = omni-carry
+AND labels = omni-sync-v0-30-0
+ORDER BY assignee, key
+```
+
+The following versioned v0.30.0 carries are present in upstream v0.34.0 and are
+not replayed into the new source tree:
+
+- INFERENG-10371 — package runtime assets; upstream PR #7956
+- INFERENG-11438 — multimodal watermarking; upstream PR #7366
+- INFERENG-11446 — Qwen3-Omni realtime; upstream PRs #7285, #8279, #8339, #8566 and #8294
+- INFERENG-11737 — OmniVoice instructions; upstream PR #6105
+- INFERENG-11738 — realtime duplex compatibility; upstream PRs #8839, #8840 and #8896
+- INFERENG-11768 — Blackwell Code2Wav dtype; upstream PR #9144
+- INFERENG-11811 — OmniVoice ASR fallback; upstream PR #5784
+- INFERENG-11812 — long-form OmniVoice generation; upstream PR #6409
+
+Focused artifact and runtime checks remain the retirement gate. Until those
+checks pass, the Jira carry records remain historical evidence rather than an
+unqualified retirement claim.
+
+Retained static release invariants:
+
+- Exclude `fa3-fwd` from the shipped dependency set. Upstream v0.34.0 treats it
+  as optional at runtime, so the adapted replay removes only the dev dependency.
+- Exclude unsupported `cosmos-guardrail` from the runtime dependency set.
+
+Approved dependency adaptation under RHAI-137135:
+
+- Preserve the current downstream AV floor: `av>=13.1.0`.
+- Preserve the latest released downstream accelerate requirement:
+  `accelerate==1.15.0`.
+
+The UBI image retains the existing `libxcb` and `mesa-libGL` packages. Their
+presence does not resolve the VideoSeal/TensorBoard FIPS dependency chain;
+INFERENG-11931 is explicitly non-gating for the initial Midstream tag.
+
+## Initial validation contract
+
+The December 1 initial-tag gate is intentionally narrow:
+
+1. paired Omni wheel and image build completes;
+2. the image starts; and
+3. at least one representative request succeeds.
+
+Broader model, modality, security, FIPS, and performance validation continues
+through the first-RC and final-RC milestones.

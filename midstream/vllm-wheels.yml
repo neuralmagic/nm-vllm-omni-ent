@@ -1,4 +1,9 @@
 # Only run_id is used by omni-release / omni-pipeline — branch and note are provenance metadata.
+v0.34.0:
+  run_id: "44125752574"
+  branch: "sync-v0.34.0"
+  note: "CUDA/Python 3.12 wheel; paired image run 44229806733 and OCP smoke run 44243652058 passed 6/6"
+
 v0.26.0:
   run_id: "31477956333"
   branch: "sync-v0.26.0"

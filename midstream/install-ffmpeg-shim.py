@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+
 """Symlink imageio-ffmpeg's bundled binary into /usr/local/bin.
 
 vllm-omni model pipelines (e.g. Qwen3-Omni) shell out to ``ffmpeg`` by name.

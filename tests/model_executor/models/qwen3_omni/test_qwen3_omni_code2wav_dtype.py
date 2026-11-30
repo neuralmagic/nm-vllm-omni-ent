@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 
+from weakref import ref
+
 import pytest
 import torch
+from transformers import Qwen3OmniMoeConfig
 from transformers.models.qwen3_omni_moe.configuration_qwen3_omni_moe import Qwen3OmniMoeCode2WavConfig
-from vllm.config import DeviceConfig, VllmConfig
+from vllm.config import CacheConfig, DeviceConfig, VllmConfig
 from vllm.platforms.interface import DeviceCapability
 from vllm.utils.torch_utils import set_default_torch_dtype
 
@@ -116,6 +119,78 @@ def test_invalid_fallback_option_fails_before_model_construction(mocker, value):
         _codec(mocker, torch.float32, device="cpu", connector={"extra": {"codec_cudnn_fp32_fallback": value}})
 
 
+@pytest.mark.parametrize("profile", ["qwen3_omni_moe.yaml", "qwen3_omni_moe_mrv2.yaml"])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_deploy_option_reaches_both_decoder_placements(mocker, blackwell_cudnn, tmp_path, profile, fallback):
+    from tests.helpers.stage_config import get_deploy_config_path
+    from vllm_omni.config.stage_config import resolve_deploy_yaml
+    from vllm_omni.distributed.omni_connectors.utils.initialization import load_omni_transfer_config
+    from vllm_omni.engine.arg_utils import OmniEngineArgs
+    from vllm_omni.engine.stage_init_utils import get_stage_connector_spec
+    from vllm_omni.model_executor.models.qwen3_omni.qwen3_omni import Qwen3OmniMoeForConditionalGeneration
+
+    mocker.patch.dict("os.environ", {"VLLM_OMNI_TALKER_FIRST_AUDIO": "1"})
+    overlay = tmp_path / "deploy.yaml"
+    overlay.write_text(
+        f"base_config: {get_deploy_config_path(profile)}\n"
+        "connectors:\n  connector_of_shared_memory:\n    extra:\n"
+        f"      codec_cudnn_fp32_fallback: {str(fallback).lower()}\n"
+    )
+    transfer = load_omni_transfer_config(config_dict=resolve_deploy_yaml(overlay))
+    config = Qwen3OmniMoeConfig(
+        architectures=["Qwen3OmniMoeForConditionalGeneration"], code2wav_config=_codec_config().to_dict()
+    )
+    checkpoint_dir = tmp_path / "model"
+    config.save_pretrained(checkpoint_dir)
+    decoders = []
+    for stage_id in (1, 2):
+        spec = get_stage_connector_spec(transfer, stage_id, async_chunk=True)
+        model_config = OmniEngineArgs(
+            model=str(checkpoint_dir),
+            skip_tokenizer_init=True,
+            dtype="bfloat16",
+            stage_id=stage_id,
+            model_stage="talker" if stage_id == 1 else "code2wav",
+            worker_cls=(
+                "vllm_omni.worker.gpu_ar_worker.GPUARWorker"
+                if stage_id == 1
+                else "vllm_omni.worker.gpu_generation_worker.GPUGenerationWorker"
+            ),
+            stage_connector_spec=spec,
+            async_chunk=True,
+            use_v2_model_runner=True,
+        ).create_model_config()
+        vllm_config = VllmConfig(
+            model_config=model_config,
+            device_config=DeviceConfig(device="cpu"),
+            cache_config=CacheConfig(enable_prefix_caching=False),
+        )
+        # Simulate local CUDA eligibility after native CPU config selects MP.
+        # No tensor or CUDA context is allocated.
+        vllm_config.device_config.device = torch.device("cuda")
+        vllm_config.parallel_config.distributed_executor_backend = "uni"
+        with set_default_torch_dtype(model_config.dtype):
+            if stage_id == 1:
+                first = Qwen3OmniMoeForConditionalGeneration._build_first_frame_decoder(
+                    vllm_config, config.code2wav_config, ""
+                )
+                assert (first is not None) == profile.endswith("mrv2.yaml")
+                if first is not None:
+                    decoders.append(first.code2wav)
+            else:
+                decoders.append(
+                    Qwen3OmniMoeCode2Wav(
+                        vllm_config=vllm_config.with_hf_config(
+                            config.code2wav_config, architectures=["Qwen3OmniMoeCode2Wav"]
+                        )
+                    )
+                )
+        assert model_config.dtype == torch.bfloat16
+        assert model_config.stage_connector_config["extra"]["codec_cudnn_fp32_fallback"] is fallback
+    expected = torch.float32 if fallback else torch.bfloat16
+    assert all({p.dtype for p in decoder.parameters()} == {expected} for decoder in decoders)
+
+
 def test_explicit_device_index_takes_precedence(mocker, blackwell_cudnn):
     model = _codec(mocker, torch.bfloat16, torch.device("cuda:2"))
 
@@ -142,3 +217,28 @@ def test_fallback_loads_checkpoint_and_matches_explicit_float32(mocker, blackwel
         assert actual.dtype == torch.float32
         assert torch.isfinite(actual).all()
         torch.testing.assert_close(actual, reference(codes), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+@torch.inference_mode()
+def test_codec_mean_preserves_embedding_dtype_with_fp32_reduction(dtype, mocker, monkeypatch):
+    model = _codec(mocker, dtype, device="cpu")
+    embedding_refs = []
+    model.code_embedding.register_forward_hook(lambda _module, _inputs, output: embedding_refs.append(ref(output)))
+
+    def check_transformer_input(_module, _inputs, kwargs):
+        assert kwargs["inputs_embeds"].dtype == dtype
+        assert embedding_refs[-1]() is None
+
+    model.pre_transformer.register_forward_pre_hook(check_transformer_input, with_kwargs=True)
+    codes = torch.tensor([[[1, 2, 3, 4], [5, 6, 7, 8]]])
+    expected = model(codes)
+    native_mean = torch.Tensor.mean
+
+    def fp32_mean(tensor, *args, **kwargs):
+        # vLLM batch-invariant aten::mean.dim returns FP32 even for
+        # BF16/FP16 input. Model dtype must not depend on that override.
+        return native_mean(tensor.float(), *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "mean", fp32_mean)
+    torch.testing.assert_close(model(codes), expected, rtol=0, atol=0)

@@ -1,0 +1,16 @@
+schema: 1
+sync_issue: RHAI-137135
+process_issue: INFERENG-11426
+upstream:
+  repository: vllm-project/vllm-omni
+  tag: v0.34.0
+  commit: 06a28821a7f72bdb436c3df656b10f67fded0846
+previous_downstream:
+  tag: v0.30.0+rhaiv.4
+  commit: 0ad64463b14feaf2133c19126a143badfe981ee3
+infrastructure:
+  replay_commit: 5d192a218518c8c63b8c88cd14802a0ed9b5003a
+  note: >-
+    Reviewed Midstream infrastructure replayed from the preserved main tip;
+    the previous released tag is recorded separately because it includes the
+    accelerate 1.15.0 release-only dependency update.
