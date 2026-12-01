@@ -12,9 +12,11 @@
 ## Infrastructure replay
 
 Restored the reviewed Midstream integration surface from the preserved `main`
-tip: `midstream/`, the three UBI Dockerfiles, `docker-bake.hcl`, and the
-Midstream-owned `.github/` surface. Automatic Omni dispatches use
-`nm-cicd:sync-v0.34.0` rather than the historical feature branch.
+tip: `midstream/`, the three UBI Dockerfiles, `docker-bake.hcl`, and the two
+Midstream-owned workflows. Upstream-owned `.github/` metadata and workflows
+remain aligned with the immutable upstream baseline; `pre-commit.yml` carries
+only the reviewed replacement-tree diff-base adaptation. Automatic Omni
+dispatches use `nm-cicd:sync-v0.34.0` rather than the historical feature branch.
 
 The candidate tree was constructed from the immutable upstream tag without
 merging the old downstream tree. Before publication, an `ours`-strategy merge
@@ -77,3 +79,26 @@ The December 1 initial-tag gate is intentionally narrow:
 
 Broader model, modality, security, FIPS, and performance validation continues
 through the first-RC and final-RC milestones.
+
+## December 1 review correction
+
+Review found that the initial infrastructure replay treated `.github/` as a
+blanket downstream-owned directory and restored stale pre-v0.34 copies of
+`.github/CODEOWNERS` and `.github/PULL_REQUEST_TEMPLATE.md`. That overwrote
+upstream ownership additions, retained rules for removed paths, and discarded
+newer contributor guidance.
+
+The correction restores both files byte-for-byte from upstream `v0.34.0` at
+`06a28821a7f72bdb436c3df656b10f67fded0846` and replaces the blanket policy
+with per-path classification. A complete audit of the reviewed head classified
+all 34 changed paths: only six overlapped files present upstream, these two were
+the only exact previous-downstream copies, and the other four contained bounded
+reviewed integration or dependency hunks. After restoring the two files, the
+current baseline delta contains 32 paths. There are no other source, runtime,
+model, or test-code deltas, deletions, renames, binary changes, submodules, or
+mode changes outside the declared integration surface.
+
+Future syncs must flag an upstream-existing path when its candidate blob equals
+the previous downstream blob but differs from the selected upstream baseline,
+and must review every remaining upstream-file hunk rather than relying on a
+directory allowlist.
