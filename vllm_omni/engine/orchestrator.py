@@ -1230,6 +1230,7 @@ class OrchestratorBase:
             replica_id,
             raw_outputs,
             iteration_stats=iteration_stats,
+            prom_metrics=self._prom_metrics,
         )
         if reported_session_errors:
             # Duplex already enqueued the client error. Drop a processor
@@ -1327,7 +1328,9 @@ class OrchestratorBase:
         req_state.pending_upstream_first_audio = None
         req_state.upstream_first_audio = True
         try:
-            processed = await pool.process_llm_raw_outputs(replica_id, OmniEngineCoreOutputs(outputs=[first_output]))
+            processed = await pool.process_llm_raw_outputs(
+                replica_id, OmniEngineCoreOutputs(outputs=[first_output]), prom_metrics=self._prom_metrics
+            )
             await self._handle_processed_outputs(codec_stage, replica_id, processed)
         except EngineDeadError as error:
             await self._handle_dead_replica(codec_stage, replica_id, error)
@@ -1390,7 +1393,9 @@ class OrchestratorBase:
                                 continue
 
                             if not is_diffusion_request_started_output(diffusion_output):
-                                diffusion_output = await pool.process_diffusion_output(diffusion_output)
+                                diffusion_output = await pool.process_diffusion_output(
+                                    diffusion_output, prom_metrics=self._prom_metrics
+                                )
                                 pool.record_output_timestamps([diffusion_output])
                             processed = [diffusion_output]
                         else:
@@ -1659,7 +1664,7 @@ class OrchestratorBase:
                             self._orch_monitor.note_loop(idle=False)
                             continue
                         if not is_diffusion_request_started_output(payload):
-                            payload = await pool.process_diffusion_output(payload)
+                            payload = await pool.process_diffusion_output(payload, prom_metrics=self._prom_metrics)
                             pool.record_output_timestamps([payload])
                         processed = [payload]
                     else:
