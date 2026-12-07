@@ -41,7 +41,14 @@ The following versioned v0.30.0 carries are present in upstream v0.34.0 and are
 not replayed into the new source tree:
 
 - INFERENG-10371 — package runtime assets; upstream PR #7956
-- INFERENG-11438 — multimodal watermarking; upstream PR #7366
+- INFERENG-11438 — multimodal watermarking; **partially absorbed** via upstream
+  PR #7366, which landed the framework and AudioSeal only. The VideoSeal
+  image/video watermarking half (`vllm_omni/watermarking/video_seal.py`, the
+  `videoseal` extra, and the image/video watermarking tests) is not in
+  upstream v0.34.0 or upstream `main`. Image and video watermarking is
+  explicitly dropped from the v0.34.0 initial tag; restoration is tracked in
+  [RHAI-149687](https://redhat.atlassian.net/browse/RHAI-149687)
+  (steward: Alex Brooks).
 - INFERENG-11446 — Qwen3-Omni realtime; upstream PRs #7285, #8279, #8339, #8566 and #8294
 - INFERENG-11737 — OmniVoice instructions; upstream PR #6105
 - INFERENG-11738 — realtime duplex compatibility; upstream PRs #8839, #8840 and #8896
@@ -102,3 +109,23 @@ Future syncs must flag an upstream-existing path when its candidate blob equals
 the previous downstream blob but differs from the selected upstream baseline,
 and must review every remaining upstream-file hunk rather than relying on a
 directory allowlist.
+
+## December 7 review follow-up
+
+A second review (2026-12-03, after the December 1 correction) found two
+remaining issues; both are corrected in this commit:
+
+- `midstream/tests.yaml` referenced five test paths that upstream v0.34.0
+  renamed or removed. The Voxtral TTS entries now use
+  `test_voxtral_tts_expansion.py`, the online FLUX.2 Klein entries are
+  replaced by `test_flux2_expansion.py` (the offline Klein test is unchanged
+  and still present), and the removed
+  `tests/e2e/offline_inference/test_flux2_dev_text2img.py` entry is dropped.
+  Every remaining path in the file was re-validated against the synced tree.
+- The INFERENG-11438 disposition above was corrected from "present upstream"
+  to "partially absorbed", with the explicit drop decision and the
+  restoration carry recorded as [RHAI-149687](https://redhat.atlassian.net/browse/RHAI-149687).
+  The reviewer's remaining two findings (upstream `.github/` workflow policy
+  and the stale `CODEOWNERS`/`PULL_REQUEST_TEMPLATE.md` overwrites) were
+  already resolved in the December 1 correction commit `8fa845cfe`, which
+  postdates the review comment.
