@@ -975,10 +975,11 @@ source_file_dependencies:
     - vllm_omni/outputs/
     - vllm_omni/utils/forced_aligner.py
 
-  tts_qwen3_tts_watermarking:
-    - tests/e2e/online_serving/test_audio_watermarking.py
+  watermarking_function:
+    - tests/helpers/client.py
     - vllm_omni/watermarking/
     - vllm_omni/config/watermarking.py
+    - vllm_omni/metrics/definitions.py
     - vllm_omni/metrics/prometheus.py
     - vllm_omni/engine/stage_pool.py
     - vllm_omni/engine/orchestrator.py
