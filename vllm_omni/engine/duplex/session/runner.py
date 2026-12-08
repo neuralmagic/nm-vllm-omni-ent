@@ -123,6 +123,7 @@ from vllm_omni.engine.duplex.session.tool_calls import (
     ToolCallSettlement,
     ToolCallState,
 )
+from vllm_omni.engine.duplex.session.tool_input import NativeToolInput
 from vllm_omni.engine.duplex.turn_detection import (
     TurnDetectionResult,
 )
@@ -327,6 +328,7 @@ class DuplexSessionRunner:
             self.model,
             wait_for_append_tail=self._wait_for_append_tail,
         )
+        self.tool_input = NativeToolInput(self)
 
     # ------------------------------------------------------------------ #
     # Public interface                                                   #
@@ -680,6 +682,7 @@ class DuplexSessionRunner:
                 await self.model.finish_input_transcription(item, abandon=True)
                 return
             remaining_input = await self.model.on_stage_output_item(item)
+            self.tool_input.output(item)
             if remaining_input is not None:
                 await self._start_append(
                     remaining_input.payload,
@@ -705,6 +708,9 @@ class DuplexSessionRunner:
         await self._on_command(item)
 
     async def _on_internal(self, item: _Internal) -> None:
+        if item.kind == "native_tool_input_tick":
+            await self.tool_input.tick(cast(int, item.payload["generation"]), failed=item.payload.get("failed") is True)
+            return
         if self.memory.handle_event(item.kind, item.payload):
             return
         if item.kind == "stage_metrics":
@@ -797,7 +803,12 @@ class DuplexSessionRunner:
     # Commands                                                           #
     # ------------------------------------------------------------------ #
 
-    async def _on_command(self, command: DuplexCommand) -> None:
+    def _enqueue_tool_input_tick(self, generation: int, *, failed: bool = False) -> None:
+        self._mailbox.put_nowait(_Internal("native_tool_input_tick", {"generation": generation, "failed": failed}))
+
+    async def _on_command(self, command: DuplexCommand, *, tool_input_replay: bool = False) -> None:
+        if not tool_input_replay and self.tool_input.enqueue(command):
+            return
         session = self.session
         projector = self._require_projector()
         if isinstance(command, AppendAudio):
@@ -970,6 +981,7 @@ class DuplexSessionRunner:
         self._emit_events([SessionHeartbeatAck()])
 
     def _on_clear_input(self) -> None:
+        self.tool_input.discard()
         session = self.session
         model_state = self.model_state
         model_state.audio_buffer.clear()
@@ -1211,6 +1223,7 @@ class DuplexSessionRunner:
     # ------------------------------------------------------------------ #
 
     def _begin_close(self, reason: str) -> None:
+        self.tool_input.clear()
         first_close = not self.run.closing
         if self.ctx.history_calibration is not None:
             self.ctx.history_calibration.close()
@@ -1664,6 +1677,18 @@ class DuplexSessionRunner:
         if resolved.payload is not None:
             await self._on_commit(resolved.payload)
 
+    def _silence_continuation_enabled(self) -> bool:
+        """Whether the runner may feed the model silence units the client never sent.
+
+        A client that streams its microphone continuously (silence and
+        background noise included) turns this off with
+        ``extra_body.silence_continuation: false``, so the model only ever
+        hears audio the client actually sent.
+        """
+        if self.tool_input.enabled:
+            return False
+        return self.session.config.extra_body.get("silence_continuation") is not False
+
     def _clear_completed_pending_silence(self) -> None:
         task = self.model_state.pending_silence_task
         if task is not None and task.done():
@@ -1812,6 +1837,8 @@ class DuplexSessionRunner:
             response_bound=final or precreate_response,
         )
         task.add_done_callback(self._wake_memory)
+        if self.tool_input.enabled and self.tool_input.started:
+            self.tool_input._watch_append(task)
         if silence_continuation:
             model_state.pending_silence_task = task
             task.add_done_callback(attempt.clear_pending_silence)
@@ -2176,6 +2203,7 @@ class DuplexSessionRunner:
                     event_id=event.get("realtime_event_id"),
                 )
                 return
+        self.tool_input.clear()
         had_unbuffered_append = model_state.input_since_commit and not model_state.audio_buffer.has_pending()
         self.memory.cancel_interaction()
         playback_was_active = helpers.assistant_playback_active(self.session)
