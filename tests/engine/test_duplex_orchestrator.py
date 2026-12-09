@@ -899,7 +899,7 @@ async def resumable_session(mocker):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("status", "counted"),
+    ("status", "count_all_statuses"),
     [
         ("completed", True),
         ("incomplete", True),
@@ -907,11 +907,13 @@ async def resumable_session(mocker):
         ("failed", False),
     ],
 )
-async def test_response_done_counts_completed_response(resumable_session, status: str, counted: bool) -> None:
-    """Ensure response.done ends the watermark period of the request spanning its session and handles count correctly."""
+async def test_response_done_counts_completed_response(
+    resumable_session, status: str, count_all_statuses: bool
+) -> None:
+    """Check which reply statuses publish all watermark counts for the resident request."""
     orchestrator, session, end_period = resumable_session
     orchestrator.session_manager.emit(session, [ResponseDone(response={"status": status})])
-    end_period.assert_called_once_with([_stage0_request_id()], count=counted)
+    end_period.assert_called_once_with([_stage0_request_id()], count_all_statuses=count_all_statuses)
 
 
 @pytest.mark.asyncio
@@ -937,7 +939,7 @@ async def test_response_done_skips_request_not_spanning_session(
         request_id=request_id, session_owned=True, session_id=session_id
     )
     orchestrator.session_manager.emit(session, [ResponseDone(response={"status": "completed"})])
-    end_period.assert_called_once_with([_stage0_request_id()], count=True)
+    end_period.assert_called_once_with([_stage0_request_id()], count_all_statuses=True)
 
 
 @pytest.mark.asyncio

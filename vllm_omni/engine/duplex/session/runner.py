@@ -2254,7 +2254,8 @@ class DuplexSessionRunner:
         """Indicates whether the passed epoch & turn_id are late; this is primarily used
         for tracking in watermarking when strict watermarking failures are disabled.
         """
-        return (epoch, turn_id) < (self.session.epoch, self.session.turn_id + self.run.pending_interruptions)
+        # Cancel should bump the session epoch currently
+        return (epoch, turn_id) < (self.session.epoch, self.session.turn_id)
 
     async def _cancel_active_response(
         self,
