@@ -15,7 +15,6 @@ import pytest
 import soundfile
 import torch
 import websockets
-from vllm_omni.clients.video_stacking import concat_frames_b64
 
 from tests.e2e.online_serving.helpers.minicpmo_4_5_duplex import (
     DEPLOY_CONFIG,
@@ -39,6 +38,7 @@ from tests.e2e.online_serving.run_minicpmo_realtime_duplex_multi_session import 
 from tests.helpers.mark import hardware_test
 from tests.helpers.runtime import OmniServerParams
 from vllm_omni.clients.duplex import build_realtime_url, metric_mean
+from vllm_omni.experimental.fullduplex.video_stacking import concat_frames_b64
 from vllm_omni.platforms import current_omni_platform
 from vllm_omni.watermarking import AudioSealWatermarker, AudioTensor
 

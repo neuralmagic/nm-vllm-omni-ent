@@ -25,6 +25,9 @@ from tests.engine.test_orchestrator import (
     FakeRunningCounter,
     FakeStageClient,
     _build_stage_pools,
+    _llm_audio_chunk,
+    _llm_audio_pool_with_request,
+    _watermark_counts,
 )
 from vllm_omni.config.stage_config import DuplexSessionRuntimeConfig
 from vllm_omni.distributed.omni_coordinator import ReplicaStatus, RoundRobinBalancer
@@ -58,6 +61,7 @@ from vllm_omni.engine.messages import (
 )
 from vllm_omni.engine.orchestrator import Orchestrator, OrchestratorRequestState, build_engine_core_request_from_tokens
 from vllm_omni.engine.stage_pool import StageUnavailableError
+from vllm_omni.metrics import OmniPrometheusMetrics
 from vllm_omni.model_executor.models.minicpmo_4_5.duplex.plugin import MiniCPMO45DuplexPlugin
 from vllm_omni.model_executor.models.qwen3_omni.duplex.plugin import Qwen3OmniDuplexPlugin
 from vllm_omni.outputs import OmniRequestOutput
@@ -914,6 +918,65 @@ async def test_response_done_counts_completed_response(
     orchestrator, session, end_period = resumable_session
     orchestrator.session_manager.emit(session, [ResponseDone(response={"status": status})])
     end_period.assert_called_once_with([_stage0_request_id()], count_all_statuses=count_all_statuses)
+
+
+@pytest.mark.asyncio
+async def test_old_epoch_watermark_failure_does_not_count_against_next_reply(
+    resumable_session, mocker, request: pytest.FixtureRequest
+) -> None:
+    """Preserve upstream watermark accounting when cancellation advances the epoch.
+
+    TODO (Alex): Remove this after next sync since should be tested in the resident
+    session tests.
+    """
+    orchestrator, session, _ = resumable_session
+    request_id = _stage0_request_id()
+    model_name = request.node.nodeid
+    loop = asyncio.get_running_loop()
+    watermark_started = asyncio.Event()
+    release_watermark = threading.Event()
+
+    def fail_after_epoch_advance(_request_id, _samples, _metadata):
+        loop.call_soon_threadsafe(watermark_started.set)
+        release_watermark.wait()
+        raise ValueError("watermark failed")
+
+    watermarker = mocker.Mock()
+    watermarker.watermark_output.side_effect = fail_after_epoch_advance
+    pool = await _llm_audio_pool_with_request(
+        watermarker, strict=False, req_id=request_id, prom_metrics=OmniPrometheusMetrics(model_name=model_name)
+    )
+
+    def tagged_audio() -> OmniEngineCoreOutputs:
+        batch = _llm_audio_chunk(req_id=request_id, finished=False)
+        batch.outputs[0].multimodal_output.update(
+            {"meta.duplex_epoch": session.epoch, "meta.duplex_turn_id": session.turn_id}
+        )
+        return batch
+
+    session.begin_response()
+    old_epoch = session.epoch
+    old_output = tagged_audio()
+    processing = asyncio.create_task(
+        pool.process_llm_raw_outputs(0, old_output, late_output=orchestrator._is_late_output)
+    )
+    try:
+        await asyncio.wait_for(watermark_started.wait(), timeout=5)
+        # Cancel while watermarking is still in flight.
+        await _submit(orchestrator, commands.CancelResponse())
+        assert session.epoch == old_epoch + 1
+        assert session.active_response_id is None
+    finally:
+        release_watermark.set()
+        await processing
+    assert _watermark_counts(model_name) == {"skipped": 1}
+
+    # Let current-epoch audio watermark successfully.
+    new_audio = tagged_audio()
+    watermarker.watermark_output.side_effect = lambda _request_id, samples, _metadata: samples
+    await pool.process_llm_raw_outputs(0, new_audio, late_output=orchestrator._is_late_output)
+    pool.end_watermark_period([request_id], count_all_statuses=True)
+    assert _watermark_counts(model_name) == {"skipped": 1, "watermarked": 1}
 
 
 @pytest.mark.asyncio
