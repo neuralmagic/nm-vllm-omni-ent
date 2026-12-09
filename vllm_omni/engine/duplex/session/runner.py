@@ -2250,6 +2250,12 @@ class DuplexSessionRunner:
         if self.ctx.history_calibration is not None:
             self.ctx.history_calibration.request_ready()
 
+    def is_late_model_turn(self, epoch: int, turn_id: int) -> bool:
+        """Indicates whether the passed epoch & turn_id are late; this is primarily used
+        for tracking in watermarking when strict watermarking failures are disabled.
+        """
+        return (epoch, turn_id) < (self.session.epoch, self.session.turn_id + self.run.pending_interruptions)
+
     async def _cancel_active_response(
         self,
         active_task: asyncio.Task[None] | None,
