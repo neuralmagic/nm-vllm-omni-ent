@@ -1,0 +1,16 @@
+schema: 1
+jira: RHAI-150888
+description: Implements watermarking metrics.
+upstream:
+  references:
+    - https://github.com/vllm-project/vllm-omni/pull/11758
+replay:
+  kind: commit
+  commits:
+    - 3935c126a0032fc613e3edf0a7d951bf1d016565
+validation:
+  - Implements watermarking metrics for both the normal & duplex cases.
+  - Ensure watermarking metrics are emitted as expected.
+  - NOTE: Currently if any watermarker fails, the failure will be incremented on all watermarked modalities for that stage.
+retire_when: >-
+  Upstream PR is merged adding watermarking metrics.
