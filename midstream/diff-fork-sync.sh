@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+
 set -euo pipefail
 
 UPSTREAM_URL="https://github.com/vllm-project/vllm-omni"
@@ -142,6 +145,24 @@ classify_files() {
     local common
     common=$(comm -12 "$tmpdir/old.txt" "$tmpdir/new.txt")
 
+    # A path can appear "new" to the fork patch only because the previous fork
+    # matched its old upstream. Detect the dangerous case where the sync copied
+    # the previous downstream blob over a file that changed upstream.
+    STALE_OVERWRITES=""
+    local reviewed_new=""
+    while IFS= read -r f || [[ -n "$f" ]]; do
+        [[ -z "$f" ]] && continue
+        if git cat-file -e "${NEW_UPSTREAM_REF}:${f}" 2>/dev/null \
+            && git cat-file -e "${OLD_FORK_REF}:${f}" 2>/dev/null \
+            && git diff --quiet "$OLD_FORK_REF" "$NEW_FORK_REF" -- "$f" \
+            && ! git diff --quiet "$NEW_UPSTREAM_REF" "$NEW_FORK_REF" -- "$f"; then
+            STALE_OVERWRITES+="$f"$'\n'
+        else
+            reviewed_new+="$f"$'\n'
+        fi
+    done <<< "$NEW_FILES"
+    NEW_FILES="$reviewed_new"
+
     CHANGED_FILES=""
     UNCHANGED_FILES=""
     while IFS= read -r f || [[ -n "$f" ]]; do
@@ -194,7 +215,7 @@ write_file_list() {
 
 write_summary() {
     local summary="${OUTPUT_DIR}/summary.md"
-    local review_count=$(( $(count_lines "$CHANGED_FILES") + $(count_lines "$NEW_FILES") ))
+    local review_count=$(( $(count_lines "$STALE_OVERWRITES") + $(count_lines "$CHANGED_FILES") + $(count_lines "$NEW_FILES") ))
 
     cat > "$summary" <<HEADER
 # Fork Sync Review: ${OLD_UPSTREAM_REF} → ${NEW_UPSTREAM}
@@ -207,6 +228,15 @@ write_summary() {
 - **delta.patch** — Patch-of-patches for CHANGED files only. Shows how the fork's delta *shifted* between releases. Use this to spot conflict resolution errors — lines that appear here are what actually changed during the sync.
 
 HEADER
+
+    if [[ -n "$STALE_OVERWRITES" ]]; then
+        echo "## Possible stale overwrites ($(count_lines "$STALE_OVERWRITES"))" >> "$summary"
+        echo "" >> "$summary"
+        echo "These files exist upstream, differ from the selected upstream release, and exactly match the previous downstream tree. Restore upstream or document an explicit path-level exception." >> "$summary"
+        echo "" >> "$summary"
+        write_file_list "$STALE_OVERWRITES" >> "$summary"
+        echo "" >> "$summary"
+    fi
 
     if [[ -n "$CHANGED_FILES" ]]; then
         echo "## Patch changed ($(count_lines "$CHANGED_FILES"))" >> "$summary"
@@ -264,6 +294,7 @@ write_combined_patch() {
     }
 
     > "$combined"
+    write_patch_section "STALE"   "$STALE_OVERWRITES" "$NEW_UPSTREAM_REF" "$NEW_FORK_REF"
     write_patch_section "CHANGED" "$CHANGED_FILES" "$NEW_UPSTREAM_REF" "$NEW_FORK_REF"
     write_patch_section "NEW"     "$NEW_FILES"     "$NEW_UPSTREAM_REF" "$NEW_FORK_REF"
 }
@@ -315,6 +346,7 @@ print_report() {
     echo "${BOLD}${CYAN}========================================================================${RESET}"
     echo ""
 
+    print_section "$RED"    "STALE   — exact previous downstream copy" "$STALE_OVERWRITES"
     print_section "$RED"    "REVIEW  — patch changed"      "$CHANGED_FILES"
     print_section "$RED"    "REVIEW  — new fork files"      "$NEW_FILES"
     if $VERBOSE; then
@@ -326,7 +358,7 @@ print_report() {
     fi
     echo ""
 
-    review_count=$(( $(count_lines "$CHANGED_FILES") + $(count_lines "$NEW_FILES") ))
+    review_count=$(( $(count_lines "$STALE_OVERWRITES") + $(count_lines "$CHANGED_FILES") + $(count_lines "$NEW_FILES") ))
 
     echo "${BOLD}${CYAN}========================================================================${RESET}"
     echo "${BOLD}  ${review_count} files need review${RESET}"

@@ -1,0 +1,17 @@
+schema: 1
+jira: RHAI-151205
+description: Carries speech streaming endpoint improvements (ping/pong and the tts-streaming-idle-timeout flag).
+upstream:
+  references:
+    - https://github.com/vllm-project/vllm-omni/pull/10478
+    - https://github.com/vllm-project/vllm-omni/pull/9940
+replay:
+  kind: commit
+  commits:
+    - b318ad976bba4d2fcbe8300a9dc4c5be9d703386
+validation:
+  - Speech streaming suites pass on the stacked line (test_serving_speech_stream.py, test_serving_speech_batch.py, and the related guards/serve changes).
+  - Ping/pong and the --tts-streaming-idle-timeout flag behave per the upstream PRs.
+retire_when: >-
+  Upstream PRs #10478 and #9940 are both contained in a selected upstream
+  release, with focused validation passing without the Midstream delta.

@@ -1,0 +1,16 @@
+schema: 1
+jira: RHAI-137135
+description: Preserve the released AV compatibility floor and accelerate requirement for the initial v0.34.0 Midstream candidate.
+upstream:
+  references:
+    - https://github.com/vllm-project/vllm-omni/releases/tag/v0.34.0
+replay:
+  kind: commit
+  commits:
+    - ff81e50ac350666ce70f08792d294d08efda9abb
+validation:
+  - Resolve and build the paired vLLM-Omni wheel and image with av>=13.1.0 and accelerate==1.15.0.
+  - Start the resulting image and complete at least one representative inference request.
+retire_when: >-
+  A later selected upstream release supplies dependency constraints compatible
+  with the supported RHAI build and smoke path without this bounded override.

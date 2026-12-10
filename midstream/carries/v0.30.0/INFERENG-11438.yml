@@ -4,6 +4,7 @@ description: Add multimodal watermarking pending its inclusion in an upstream re
 upstream:
   references:
     - https://github.com/vllm-project/vllm-omni/pull/7366
+    - https://github.com/vllm-project/vllm-omni/pull/11820
 replay:
   kind: commit
   commits:
@@ -14,5 +15,6 @@ validation:
   - Detect watermarks in supported modalities and confirm negative controls remain unwatermarked.
   - Cover streaming paths where supported and run the release-selected model-validation scope.
 retire_when: >-
-  A selected upstream release contains PR #7366 or an acceptable replacement,
-  and focused plus release validation passes without the Midstream delta.
+  A selected upstream release contains PR #7366 (for audio watermarking) and PR #11820
+  (for image and video watermarking), plus release validation passes without the Midstream
+  delta.

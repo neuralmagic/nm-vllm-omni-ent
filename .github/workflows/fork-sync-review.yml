@@ -43,31 +43,39 @@ jobs:
 
       - name: Determine parameters
         id: params
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+          INPUT_NEW_UPSTREAM: ${{ inputs.new_upstream }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            PR_NUMBER="${{ inputs.pr_number }}"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            PR_NUMBER="$INPUT_PR_NUMBER"
             PR_JSON=$(gh pr view "$PR_NUMBER" --json headRefName,baseRefName)
             NEW_FORK=$(echo "$PR_JSON" | jq -r .headRefName)
             OLD_FORK=$(echo "$PR_JSON" | jq -r .baseRefName)
-            NEW_UPSTREAM="${{ inputs.new_upstream }}"
+            NEW_UPSTREAM="$INPUT_NEW_UPSTREAM"
             if [[ -z "$NEW_UPSTREAM" ]]; then
               NEW_UPSTREAM="${NEW_FORK#sync-}"
             fi
           else
-            NEW_FORK="${{ github.head_ref }}"
-            OLD_FORK="${{ github.base_ref }}"
+            NEW_FORK="$HEAD_REF"
+            OLD_FORK="$BASE_REF"
             NEW_UPSTREAM="${NEW_FORK#sync-}"
-            PR_NUMBER="${{ github.event.pull_request.number }}"
+            PR_NUMBER="$EVENT_PR_NUMBER"
           fi
 
-          echo "new_fork=${NEW_FORK}" >> "$GITHUB_OUTPUT"
-          echo "old_fork=${OLD_FORK}" >> "$GITHUB_OUTPUT"
-          echo "new_upstream=${NEW_UPSTREAM}" >> "$GITHUB_OUTPUT"
-          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+          {
+            echo "new_fork=${NEW_FORK}"
+            echo "old_fork=${OLD_FORK}"
+            echo "new_upstream=${NEW_UPSTREAM}"
+            echo "pr_number=${PR_NUMBER}"
+          } >> "$GITHUB_OUTPUT"
 
           echo "::notice::Sync review: ${OLD_FORK} → ${NEW_FORK} (upstream ${NEW_UPSTREAM})"
-        env:
-          GH_TOKEN: ${{ github.token }}
 
       - name: Run diff-fork-sync
         run: |

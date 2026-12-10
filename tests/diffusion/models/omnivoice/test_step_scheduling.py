@@ -149,6 +149,7 @@ def test_short_requests_finish_and_new_requests_join_between_long_chunks(runtime
     assert len(draws) == chunk_count * 2
     assert draws == [torch.rand((), generator=expected).item() for _ in draws]
     assert not runner.state_cache
+    assert runner.input_batch is None
 
     # Retire the scheduler's terminal bookkeeping before reusing an ID.
     _step(runner, scheduler)
@@ -218,3 +219,4 @@ def test_abort_releases_completed_chunks_and_preserves_other_request(runtime):
     _, output = _step(runner, scheduler)
     assert output.get_request_output("survivor").finished
     assert not runner.state_cache
+    assert runner.input_batch is None

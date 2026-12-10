@@ -4,13 +4,13 @@
 #   - manual workflow_dispatch
 #
 # On tag push, defaults are fixed:
-#   - cicd_ref=feature/vllm-omni-tp  (switch to main after nm-cicd omni PR merges)
+#   - cicd_ref=sync-v0.34.0  (switch to main after nm-cicd omni PR merges)
 #   - wf_category=RELEASE
 #   - run_ocp_validation=true
 #   - python=3.12
 #
 # On pull request, defaults:
-#   - cicd_ref=feature/vllm-omni-tp
+#   - cicd_ref=sync-v0.34.0
 #   - wf_category=DEBUG
 #   - run_ocp_validation=true
 #   - report_commit_status=true on PR head SHA
@@ -39,7 +39,7 @@ on:
       cicd_ref:
         description: "Branch or ref of nm-cicd"
         type: string
-        default: "feature/vllm-omni-tp"
+        default: "sync-v0.34.0"
       python:
         description: "Python version"
         type: string
@@ -81,7 +81,7 @@ concurrency:
 
 env:
   REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || (github.event_name == 'push' && github.ref_name || inputs.ref || github.ref_name) }}
-  CICD_REF: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'feature/vllm-omni-tp' || inputs.cicd_ref }}
+  CICD_REF: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'sync-v0.34.0' || inputs.cicd_ref }}
   PYTHON: ${{ inputs.python || '3.12' }}
   VLLM_RUN_ID: ${{ inputs.vllm_run_id || '' }}
   WF_CATEGORY: ${{ github.event_name == 'push' && 'RELEASE' || (github.event_name == 'pull_request' && 'DEBUG' || inputs.wf_category || 'DEBUG') }}
