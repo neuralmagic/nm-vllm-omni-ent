@@ -25,6 +25,7 @@ splitter or the commitment policy.
 Protocol:
     Client -> Server:
         {"type": "session.config", ...}   # Session config (first message; repeatable)
+        {"type": "session.ping"}          # Send optional keep alive ping message
         {"type": "input.text", "text": "..."} # Text chunks
         {"type": "input.done"}            # End of utterance, flush and keep connection open
         {"type": "session.close"}         # End of connection
@@ -39,6 +40,7 @@ Protocol:
         ...
         {"type": "audio.done", "utterance_index": 0, "sentence_index": 0}
         {"type": "session.done", "utterance_index": 0, "total_sentences": N}
+        {"type": "session.pong"} # Response to ping message
         {"type": "error", "message": "..."}
         # session.done ends the flushed utterance, not the connection.
         # utterance_index counts input.done flushes. sentence_index counts
@@ -221,7 +223,9 @@ class OmniStreamingSpeechHandler:
                     if config is None:
                         await self._send_error(websocket, "Timeout waiting for session.config")
                     else:
-                        await self._send_error(websocket, "Idle timeout: no message received")
+                        await self._send_error(
+                            websocket, f"Idle timeout: no message received for the last {self._idle_timeout} seconds"
+                        )
                     return
 
                 msg = await self._parse_message(websocket, raw)
@@ -250,8 +254,23 @@ class OmniStreamingSpeechHandler:
                         if config is None:
                             return  # Error already sent, connection closing
                         continue  # Keep serving with the previous config
+                    else:
+                        base_message = "Streaming speech session configured: "
+                        if self._speech_service.request_logger is not None:
+                            debug_message = new_config.debug()
+                            base_len = len(base_message)
+                            raw_max = self._speech_service.request_logger.max_log_len
+                            cap = raw_max if isinstance(raw_max, int) else 200
+                            msg = debug_message[: max(cap - base_len, 0)]
+                            logger.debug(base_message + msg)
+                        else:
+                            logger.info(base_message + str(new_config))
+
                     config = new_config
                     splitter = SpeechTextSplitter(config.split_granularity)
+
+                elif msg_type == "session.ping":
+                    await websocket.send_json({"type": "session.pong"})
 
                 elif config is None:
                     await self._send_error(
@@ -338,6 +357,7 @@ class OmniStreamingSpeechHandler:
                     await self._cleanup_commitment_utterance(commitment)
                     commitment = None
                     await websocket.close()
+                    logger.info("Streaming speech session closed")
                     return
 
                 else:
