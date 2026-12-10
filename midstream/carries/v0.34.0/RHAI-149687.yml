@@ -1,0 +1,16 @@
+schema: 1
+jira: RHAI-149687
+description: Restore VideoSeal-based image and video watermarking on the 0.34 line.
+upstream:
+  references:
+    - https://github.com/vllm-project/vllm-omni/pull/11820
+replay:
+  kind: commit
+  commits:
+    - e131d0aae8b0a3db15f909d551980fc5479dcbc5
+validation:
+  - Image and video watermarking unit tests (tests/watermarking/test_image.py, test_video.py) pass on the restored line.
+  - Image and video generation produces watermarked outputs with negative controls remaining unwatermarked.
+retire_when: >-
+  Upstream PR #11820 merges and a selected upstream release contains image and
+  video watermarking, with focused validation passing without the Midstream delta.
