@@ -33,6 +33,9 @@ Timeline contract (verified against NeMo ``_init_inference``/``_step_zero``/
 * The function channel is load-bearing for numerical correctness (fusion
   weight 2.0), emits tool calls, and accepts client tool results while keeping
   the text channel padded during forced response injection.
+* Inside a tool call the thinker can be driven back to back: a fast-path append
+  carries a silence frame where client audio would go, and one token per append
+  still holds, so the call completes without waiting on the 80 ms client frame.
 """
 
 from __future__ import annotations
@@ -280,6 +283,7 @@ class NemotronVoiceChatThinkerForConditionalGeneration(nn.Module, HasInnerState,
     omni_client_multimodal_output_keys = (
         "nvc_function_token",
         "nvc_function_response_consumed_generation",
+        "nvc_function_fast_path",
     )
 
     @classmethod
@@ -539,6 +543,23 @@ class NemotronVoiceChatThinkerForConditionalGeneration(nn.Module, HasInnerState,
         # frame 0, so it publishes nothing and leaves a forced token queued.
         if self._use_function_head and model_outputs.numel() and isinstance(info_dicts, list) and info_dicts:
             function_tokens = self._client_function_tokens(model_outputs, info_dicts, kwargs.get("request_token_spans"))
+            # MRv2 publishes before sample commits function_call_active. Apply
+            # this frame's boundary without mutating the sampling-owned state.
+            fast_path = []
+            for info, token in zip(info_dicts, function_tokens):
+                session = self._sessions.get(info.get("request_id"), {}) if isinstance(info, dict) else {}
+                active = bool(session.get("function_call_active", False))
+                if token is None:
+                    active = False
+                elif not isinstance(session.get("forced_function_token"), int):
+                    decision = int(token.item())
+                    if decision == session.get("nvc_function_sotc_id"):
+                        active = True
+                    elif decision == session.get("nvc_function_eotc_id"):
+                        active = False
+                fast_path.append(torch.tensor([int(active)], dtype=torch.int64))
+            if any(bool(flag.item()) for flag in fast_path):
+                multimodal_outputs["nvc_function_fast_path"] = fast_path
             if len(info_dicts) == 1:
                 if function_tokens[0] is not None:
                     multimodal_outputs["nvc_function_token"] = function_tokens[0]
@@ -619,7 +640,18 @@ class NemotronVoiceChatThinkerForConditionalGeneration(nn.Module, HasInnerState,
         # All rows are validated before committing any request's policy state.
         sampled = logits.argmax(dim=-1).to(dtype=torch.int32)
         for row_idx, request_id, session, active, forced, pad_id in decisions:
-            if active or forced:
+            pending_ack = session.get("nvc_tool_ack_pending")
+            if forced:
+                # A queued tool result is authoritative.  A fast tool may
+                # return while the fixed on-hold token tail is still draining.
+                session.pop("nvc_tool_ack_pending", None)
+                sampled[row_idx] = pad_id
+            elif isinstance(pending_ack, list) and pending_ack:
+                # Speak the client's on-hold message in place of this frame's
+                # text token: the phrase reaches the talker and the transcript
+                # through the ordinary sampled-token path.
+                sampled[row_idx] = pending_ack.pop(0)
+            elif active:
                 sampled[row_idx] = pad_id
             session["function_call_active"] = active
             # PAD must also reach the next frame's text fusion, not just the wire.
@@ -947,6 +979,7 @@ class NemotronVoiceChatThinkerForConditionalGeneration(nn.Module, HasInnerState,
             session["prefill_embeds"] = self._fuse(pad_ids, timeline, pad_ids)
             del session["prompt_ids"]
         self._sessions[request_id] = session
+        self._sync_tool_ack(session, runtime_config)
         if self._use_function_head:
             self._sync_forced_function_response(session, runtime_config)
 
@@ -993,6 +1026,31 @@ class NemotronVoiceChatThinkerForConditionalGeneration(nn.Module, HasInnerState,
                 "nvc_text_pad_id": pad_id,
             },
         )
+
+    @staticmethod
+    def _sync_tool_ack(session: dict[str, Any], runtime_config: dict[str, Any]) -> None:
+        """Load a newly published on-hold batch into model-owned session state.
+
+        The session publishes the client-declared phrase for a tool call as a
+        runtime batch (``nvc_tool_ack_batch``). The thinker adopts it here, once
+        per generation, as a queue of text tokens that ``sample`` drains one
+        per frame -- the spoken wait NeMo-Speech.cpp implements with
+        ``<TOOL_ACK_MESSAGES>``.
+        """
+        batch = runtime_config.get("nvc_tool_ack_batch")
+        if not isinstance(batch, dict):
+            return
+        try:
+            generation = int(batch.get("generation", 0))
+        except (TypeError, ValueError):
+            return
+        if generation <= int(session.get("nvc_tool_ack_generation", 0)):
+            return
+        tokens = batch.get("tokens")
+        if not isinstance(tokens, list) or not tokens:
+            return
+        session["nvc_tool_ack_generation"] = generation
+        session["nvc_tool_ack_pending"] = [int(token) for token in tokens]
 
     @staticmethod
     def _sync_forced_function_response(
@@ -1054,6 +1112,10 @@ class NemotronVoiceChatThinkerForConditionalGeneration(nn.Module, HasInnerState,
         queue = session.get("forced_function_tokens")
         if session.get("forced_function_token") is None and isinstance(queue, list) and queue:
             session["forced_function_token"] = int(queue[0])
+        if session.get("forced_function_token") is not None:
+            # A result arrived; any unfinished on-hold phrase must not be
+            # spoken over the frame-locked tool response.
+            session.pop("nvc_tool_ack_pending", None)
 
     # ------------------------------------------------------------------
     # Per-request session.
@@ -1285,6 +1347,20 @@ class NemotronVoiceChatThinkerForConditionalGeneration(nn.Module, HasInnerState,
         for request_id in finished_req_ids:
             self._sessions.pop(str(request_id), None)
             self._duplex_previous_text_tokens.pop(str(request_id), None)
+
+    def release_session_state(self, session_id: str) -> None:
+        """Drop duplex timeline carry state at logical session teardown.
+
+        Stage-0 request replacement during a tool call is not session teardown;
+        the producer must retain the timeline across that boundary. The duplex
+        session manager calls this lifecycle hook only after the session closes,
+        so it is the correct place to release the process-global carry entry.
+        """
+        from vllm_omni.model_executor.stage_input_processors.nemotron_voicechat import (
+            _clear_timeline_state_for_session,
+        )
+
+        _clear_timeline_state_for_session(session_id)
 
     # ------------------------------------------------------------------
     # Weights.

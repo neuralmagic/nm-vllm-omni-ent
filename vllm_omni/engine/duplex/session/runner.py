@@ -123,6 +123,7 @@ from vllm_omni.engine.duplex.session.tool_calls import (
     ToolCallSettlement,
     ToolCallState,
 )
+from vllm_omni.engine.duplex.session.tool_input import NativeToolInput
 from vllm_omni.engine.duplex.turn_detection import (
     TurnDetectionResult,
 )
@@ -318,6 +319,7 @@ class DuplexSessionRunner:
             self.out,
             close_from_runtime=self._close_from_runtime,
             schedule_silence_continuation=self._schedule_silence_continuation,
+            silence_continuation_enabled=self._silence_continuation_enabled,
             abort_request=self._abort_request_background,
         )
         self.control = SessionControl(
@@ -326,6 +328,7 @@ class DuplexSessionRunner:
             self.model,
             wait_for_append_tail=self._wait_for_append_tail,
         )
+        self.tool_input = NativeToolInput(self)
 
     # ------------------------------------------------------------------ #
     # Public interface                                                   #
@@ -679,6 +682,7 @@ class DuplexSessionRunner:
                 await self.model.finish_input_transcription(item, abandon=True)
                 return
             remaining_input = await self.model.on_stage_output_item(item)
+            self.tool_input.output(item)
             if remaining_input is not None:
                 await self._start_append(
                     remaining_input.payload,
@@ -704,6 +708,9 @@ class DuplexSessionRunner:
         await self._on_command(item)
 
     async def _on_internal(self, item: _Internal) -> None:
+        if item.kind == "native_tool_input_tick":
+            await self.tool_input.tick(cast(int, item.payload["generation"]), failed=item.payload.get("failed") is True)
+            return
         if self.memory.handle_event(item.kind, item.payload):
             return
         if item.kind == "stage_metrics":
@@ -796,7 +803,12 @@ class DuplexSessionRunner:
     # Commands                                                           #
     # ------------------------------------------------------------------ #
 
-    async def _on_command(self, command: DuplexCommand) -> None:
+    def _enqueue_tool_input_tick(self, generation: int, *, failed: bool = False) -> None:
+        self._mailbox.put_nowait(_Internal("native_tool_input_tick", {"generation": generation, "failed": failed}))
+
+    async def _on_command(self, command: DuplexCommand, *, tool_input_replay: bool = False) -> None:
+        if not tool_input_replay and self.tool_input.enqueue(command):
+            return
         session = self.session
         projector = self._require_projector()
         if isinstance(command, AppendAudio):
@@ -969,6 +981,7 @@ class DuplexSessionRunner:
         self._emit_events([SessionHeartbeatAck()])
 
     def _on_clear_input(self) -> None:
+        self.tool_input.discard()
         session = self.session
         model_state = self.model_state
         model_state.audio_buffer.clear()
@@ -1210,6 +1223,7 @@ class DuplexSessionRunner:
     # ------------------------------------------------------------------ #
 
     def _begin_close(self, reason: str) -> None:
+        self.tool_input.clear()
         first_close = not self.run.closing
         if self.ctx.history_calibration is not None:
             self.ctx.history_calibration.close()
@@ -1329,6 +1343,30 @@ class DuplexSessionRunner:
         self.tasks.active_response_task = None
         return True
 
+    def _drop_frame_on_fast_path(self) -> bool:
+        """Consume one client append without submitting it while the model decodes a tool call.
+
+        A fast-path append already supplies the model's next 80 ms frame, so a
+        real frame would queue a second unit for the same step. It is never
+        buffered, appended or replayed. Input-clocked sessions never enter
+        this path: their real input must drive every model step.
+        """
+        if (
+            not self.run.fast_path_active
+            or not self._silence_continuation_enabled()
+            or self.run.fast_path_config_generation != self.session.config_generation
+            or self.session.active_request_id is None
+        ):
+            self.run.fast_path_active = False
+            return False
+        self.run.fast_path_dropped_frames += 1
+        logger.debug(
+            "Duplex session %s: dropped client frame #%d while the model decodes a tool call",
+            self.session.session_id,
+            self.run.fast_path_dropped_frames,
+        )
+        return True
+
     async def _on_append_audio(
         self,
         event: dict[str, object],
@@ -1336,6 +1374,8 @@ class DuplexSessionRunner:
         release_queued_input: Callable[[], None] | None = None,
     ) -> None:
         """Prepare audio, then replace its admission charge with a PCM reservation."""
+        if self._drop_frame_on_fast_path():
+            return
         session = self.session
         session.mark_user_input_activity()
         audio = event.get("audio") or event.get("data")
@@ -1637,6 +1677,18 @@ class DuplexSessionRunner:
         if resolved.payload is not None:
             await self._on_commit(resolved.payload)
 
+    def _silence_continuation_enabled(self) -> bool:
+        """Whether the runner may feed the model silence units the client never sent.
+
+        A client that streams its microphone continuously (silence and
+        background noise included) turns this off with
+        ``extra_body.silence_continuation: false``, so the model only ever
+        hears audio the client actually sent.
+        """
+        if self.tool_input.enabled:
+            return False
+        return self.session.config.extra_body.get("silence_continuation") is not False
+
     def _clear_completed_pending_silence(self) -> None:
         task = self.model_state.pending_silence_task
         if task is not None and task.done():
@@ -1785,6 +1837,8 @@ class DuplexSessionRunner:
             response_bound=final or precreate_response,
         )
         task.add_done_callback(self._wake_memory)
+        if self.tool_input.enabled and self.tool_input.started:
+            self.tool_input._watch_append(task)
         if silence_continuation:
             model_state.pending_silence_task = task
             task.add_done_callback(attempt.clear_pending_silence)
@@ -1912,9 +1966,17 @@ class DuplexSessionRunner:
         response_owned: bool,
         expected_epoch: int | None,
         expected_model_turn_id: int | None,
+        fast_path: bool = False,
     ) -> bool:
         session = self.session
         model_state = self.model_state
+        if not self._silence_continuation_enabled():
+            return False
+        if fast_path and (
+            not self.run.fast_path_active or self.run.fast_path_config_generation != session.config_generation
+        ):
+            return False
+        config_generation = session.config_generation
         # Captured before every await. A continuation that stores the slot
         # while this one waits is newer, even when both saw append_tail None
         # or the same already-finished task.
@@ -1938,7 +2000,7 @@ class DuplexSessionRunner:
             if pending_silence is not None and not pending_silence.done():
                 return False
         append_tail = self.tasks.append_tail
-        if (append_tail is None or append_tail.done()) and self._real_input_waiting():
+        if not fast_path and (append_tail is None or append_tail.done()) and self._real_input_waiting():
             self._defer_silence_continuation(
                 expected_epoch=expected_epoch,
                 expected_response_id=response_id,
@@ -1952,19 +2014,27 @@ class DuplexSessionRunner:
         # accepted between the snapshot and this continuation's submission
         # re-anchors the chain; _still_valid() then skips the stale unit.
         anchor = model_state.last_native_submit_monotonic
-        # Align the next silence unit to submission_time_N + chunk_period and
-        # sleep only the remaining budget. The deadline is stored by the
-        # acceptance callback when the append actually submits, so skipped or
-        # stale continuations never advance the clock.
-        delay_s, next_silence_deadline = compute_silence_continuation_deadline(
-            chunk_period_s=chunk_period_s,
-            now=time.monotonic(),
-            last_submit=anchor,
-            current_deadline=model_state.silence_deadline_monotonic,
-        )
+        if fast_path:
+            # The model is decoding back to back: nothing to wait for and no
+            # paced deadline to keep. The client frames this step replaces are
+            # dropped, so a real append cannot have moved the anchor either.
+            delay_s, next_silence_deadline = 0.0, 0.0
+        else:
+            # Align the next silence unit to submission_time_N + chunk_period and
+            # sleep only the remaining budget. The deadline is stored by the
+            # acceptance callback when the append actually submits, so skipped or
+            # stale continuations never advance the clock.
+            delay_s, next_silence_deadline = compute_silence_continuation_deadline(
+                chunk_period_s=chunk_period_s,
+                now=time.monotonic(),
+                last_submit=anchor,
+                current_deadline=model_state.silence_deadline_monotonic,
+            )
         if delay_s > 0:
             await asyncio.sleep(delay_s)
-        waiting_for_input = (append_tail is None or append_tail.done()) and self._real_input_waiting()
+        # A session.update may have turned continuation off while this one waited.
+        disabled = not self._silence_continuation_enabled()
+        waiting_for_input = not fast_path and (append_tail is None or append_tail.done()) and self._real_input_waiting()
         tail_moved = self.tasks.append_tail is not append_tail
         stale = self.model.silence_continuation_is_stale(
             request_id=request_id,
@@ -1973,8 +2043,8 @@ class DuplexSessionRunner:
             expected_epoch=expected_epoch,
             expected_model_turn_id=expected_model_turn_id,
         )
-        if tail_moved or waiting_for_input or stale:
-            if waiting_for_input and not tail_moved and not stale:
+        if disabled or tail_moved or waiting_for_input or stale:
+            if waiting_for_input and not disabled and not tail_moved and not stale:
                 self._defer_silence_continuation(
                     expected_epoch=expected_epoch,
                     expected_response_id=response_id,
@@ -1992,30 +2062,41 @@ class DuplexSessionRunner:
             return False
 
         def _still_valid() -> bool:
-            return (
+            if fast_path and (not self.run.fast_path_active or session.config_generation != config_generation):
+                return False
+            if not self._silence_continuation_enabled():
+                # Still allowed: a session.update may have turned continuation off
+                # while this unit waited behind the append in flight.
+                return False
+            if not fast_path:
                 # The anchor changed (a real append was accepted) after this
-                # continuation was planned; the unit is outdated.
-                model_state.last_native_submit_monotonic == anchor
-                and not self._real_input_waiting()
-                and not self.model.silence_continuation_is_stale(
-                    request_id=request_id,
-                    response_id=response_id,
-                    response_owned=response_owned,
-                    expected_epoch=expected_epoch,
-                    expected_model_turn_id=expected_model_turn_id,
-                )
+                # continuation was planned; the unit is outdated. A fast-path
+                # unit owns the frame, so its own append is the only claimant.
+                if model_state.last_native_submit_monotonic != anchor or self._real_input_waiting():
+                    return False
+            return not self.model.silence_continuation_is_stale(
+                request_id=request_id,
+                response_id=response_id,
+                response_owned=response_owned,
+                expected_epoch=expected_epoch,
+                expected_model_turn_id=expected_model_turn_id,
             )
 
+        append_accepted = False
+
         def _on_append_accepted(submit_time: float) -> None:
-            # Commit timing state once the runtime accepts the append. If the
-            # submission is more than one chunk period past the planned
-            # deadline, the schedule is stale: restart from the actual
-            # submission. Small delays keep the planned cadence so ordinary
-            # jitter does not accumulate as drift.
+            nonlocal append_accepted
+            append_accepted = True
+            # Commit timing state once the runtime accepts the append.
             model_state.last_native_submit_monotonic = submit_time
-            model_state.silence_deadline_monotonic = (
-                submit_time + chunk_period_s if submit_time > next_silence_deadline else next_silence_deadline
-            )
+            if not fast_path:
+                # If the submission is more than one chunk period past the
+                # planned deadline, the schedule is stale: restart from the
+                # actual submission. Small delays keep the planned cadence so
+                # ordinary jitter does not accumulate as drift.
+                model_state.silence_deadline_monotonic = (
+                    submit_time + chunk_period_s if submit_time > next_silence_deadline else next_silence_deadline
+                )
             # This unit is encoded outside the PCM buffer, so the buffer would
             # otherwise still treat the next speech as the 1035 ms first window.
             note_audio_window = getattr(model_state.audio_buffer, "note_audio_window_started", None)
@@ -2030,6 +2111,12 @@ class DuplexSessionRunner:
             on_append_accepted=_on_append_accepted,
             before_append=_still_valid,
         )
+        if fast_path:
+            # Creating a wire-order task is not acceptance: its validity guard
+            # or the preceding append can still refuse it. A refused fast unit
+            # must release client input instead of leaving the session dropping.
+            await task
+            return append_accepted
         return task is not None
 
     # ------------------------------------------------------------------ #
@@ -2116,6 +2203,7 @@ class DuplexSessionRunner:
                     event_id=event.get("realtime_event_id"),
                 )
                 return
+        self.tool_input.clear()
         had_unbuffered_append = model_state.input_since_commit and not model_state.audio_buffer.has_pending()
         self.memory.cancel_interaction()
         playback_was_active = helpers.assistant_playback_active(self.session)
@@ -2282,6 +2370,10 @@ class DuplexSessionRunner:
         audio_started = session.playback.generated_ms > 0 or session.playback.sent_ms > 0
         # Barge-in / cancel aborts prior TTS; clear the concurrent-turn release.
         self.run.concurrent_turn_requests_released = False
+        # The model is no longer filling the call this cancel tears down, so
+        # client frames are appended again instead of dropped.
+        self.run.fast_path_active = False
+        self.run.fast_path_dropped_frames = 0
         should_commit = self.model.should_commit_response_to_history(session, old_response_id)
         committed_message = session.end_response(
             commit_text=should_commit,

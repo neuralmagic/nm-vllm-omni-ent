@@ -12,6 +12,7 @@ and applies the session-owned policy.
 
 from __future__ import annotations
 
+import asyncio
 import time as _time
 from collections.abc import Callable, Coroutine
 from contextlib import nullcontext
@@ -589,6 +590,23 @@ class DuplexOrchestrator(Orchestrator, DuplexStagePort):
         except BaseException:
             self.replica_placement.release(session_id)
             raise
+
+    async def release_session_state(self, session_id: str) -> None:
+        """Release model-owned session state on every live Stage-0 replica.
+
+        Unlike scheduler windows, this state has no replica owner: a pipeline
+        may route requests within a session while keeping process-global model
+        state. Broadcasting the idempotent cleanup avoids requiring every such
+        model to opt into a scheduler-window policy.
+        """
+        pool = self.stage_pools[0]
+        releases = [
+            client.call_utility_async("omni_release_session_state", session_id)
+            for replica_id in pool.live_replica_ids()
+            if (client := pool.clients[replica_id]) is not None
+        ]
+        if releases:
+            await asyncio.wait_for(asyncio.gather(*releases), timeout=pool.RELEASE_RPC_TIMEOUT_S)
 
     def release_session(self, session_id: str) -> None:
         if self.replica_placement is not None:

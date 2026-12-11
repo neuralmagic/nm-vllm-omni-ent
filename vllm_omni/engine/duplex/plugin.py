@@ -500,6 +500,9 @@ class DuplexModelPlugin(ABC):
     #: Sample rate of that unit: the runner submits it through ``plan_append``
     #: exactly like client audio, so it must be a unit the model accepts.
     silence_continuation_sample_rate_hz: int = 16000
+    #: Optional model-sized automatic-response budget, in native silence units.
+    #: None retains the runtime default; explicit response.create is unaffected.
+    auto_response_max_continuation_units: int | None = None
     data_plane: DuplexDataPlane
 
     def __init__(self, encode_audio: EncodeAudio) -> None:
@@ -549,6 +552,54 @@ class DuplexModelPlugin(ABC):
             "format": "pcm_f32le",
             "sample_rate_hz": int(self.silence_continuation_sample_rate_hz),
         }
+
+    def buffers_native_tool_input(self, config: DuplexSessionConfig) -> bool:
+        """Opt into ordered audio replay around a native tool's completed reply."""
+        del config
+        return False
+
+    def native_tool_input_mode(
+        self, request_id: str | None, runtime_config: Mapping[str, object], *, pending_calls: bool
+    ) -> str:
+        """Input-clock policy: input, call JSON, wait for result, or drain reply."""
+        del request_id, runtime_config, pending_calls
+        return "input"
+
+    def native_tool_input_step_finished(self, metadata: Mapping[str, object]) -> bool:
+        """Whether this Stage-0 output acknowledges an eligible native frame."""
+        del metadata
+        return False
+
+    def native_tool_input_injection_units(self, runtime_config: Mapping[str, object]) -> int:
+        """Cumulative accepted result frames, independent of queue retirement."""
+        del runtime_config
+        return 0
+
+    def fast_path_active(self, request_id: str, output_metadata: Mapping[str, object]) -> bool:
+        """Whether this decoded Stage-0 frame opens a back-to-back stretch.
+
+        While it holds, the session appends the model's own silence frame as
+        soon as each frame is handled instead of waiting for the client's next
+        unit, so a model that emits several tokens per spoken frame (a tool call
+        the user never hears) is not paced by the client's 80 ms clock. The
+        plugin owns the step budget; the runner does not count these appends
+        against the response continuation limit. Default is off.
+        """
+        del request_id, output_metadata
+        return False
+
+    def startup_warmup_turn(self) -> dict[str, object] | None:
+        """One spoken warmup append, or None to keep the shared probe.
+
+        The shared video-turn probe sends a short tone plus one frame. A model
+        that treats an empty transcript as silence never reaches its later
+        stages on that input. Override this with the same fields as an
+        ``input_audio_buffer.append`` (base64 ``audio``, ``format``,
+        ``sample_rate_hz``, and optionally ``is_speech`` and ``video_frames``)
+        plus ``instructions`` when the shared warmup prompt is wrong for the
+        model. None leaves the shared probe unchanged.
+        """
+        return None
 
     # ---- engine policy (was DuplexRuntimeExtension) ----
 
@@ -896,6 +947,7 @@ class DuplexModelPlugin(ABC):
         *,
         call_id: str,
         history_len: int,
+        name: str | None = None,
     ) -> dict[str, object] | None:
         """Record where this call sat in session history when it was published.
 
@@ -903,8 +955,12 @@ class DuplexModelPlugin(ABC):
         turn can grow the history. A plugin that splices the result back into
         that history stores the length in its own runtime. The default keeps
         nothing.
+
+        ``name`` is the tool the call targets. It is passed so a model that
+        speaks a client-declared on-hold message can pick that tool's phrase;
+        plugins that do not do that ignore it.
         """
-        del runtime_config, call_id, history_len
+        del runtime_config, call_id, history_len, name
         return None
 
     def has_pending_tool_followup(self, runtime_config: Mapping[str, object]) -> bool:
