@@ -287,6 +287,18 @@ def test_tool_barrier_ignores_an_older_ack_boundary_and_waits_for_the_result_rep
     assert plane.tool_input_mode("req-0", runtime, pending_calls=False) == "input"
 
 
+def test_ack_batch_bypasses_wait_but_still_freezes_client_input():
+    """A queued on-hold phrase must not be blocked behind the tool-input barrier."""
+    plane = _projector(lambda *_: "audio")
+    plane._decode = lambda ids: '[{"name":"lookup","arguments":{}}]' if ids == [99] else "answer."
+    for token in (20, 99, 21):
+        list(plane.project_output(_stage0_output(function_token=token)))
+    batch = {"generation": 1, "name": "lookup", "tokens": [42, 43]}
+    runtime = {"nvc_tool_ack_batch": batch}
+    assert plane.tool_input_mode("req-0", runtime, pending_calls=True) == "call"
+    assert plane.tool_input_mode("req-0", {}, pending_calls=True) == "wait"
+
+
 def test_parallel_results_drain_without_releasing_input_before_all_calls_settle():
     plane = _projector(lambda *_: "audio")
     plane._decode = lambda ids: '[{"name":"lookup","arguments":{}}]' if ids == [99] else "answer."

@@ -244,6 +244,11 @@ class NemotronVoiceChatDataPlaneSession(DuplexDataPlane):
         generation = int(runtime_config.get("nvc_function_response_generation", 0))
         if generation <= state.tool_drained_generation:
             if pending_calls:
+                if isinstance(runtime_config.get("nvc_tool_ack_batch"), dict):
+                    # A queued on-hold phrase is model-owned speech, not
+                    # microphone audio. Let the sampler drain it while the
+                    # client input barrier still waits for the tool result.
+                    return "call"
                 return "wait"
             if state.tool_response_frame is None:
                 # Registration can refuse a projected call, or abandonment
