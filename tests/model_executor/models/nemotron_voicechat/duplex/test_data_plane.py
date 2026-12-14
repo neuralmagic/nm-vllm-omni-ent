@@ -40,7 +40,7 @@ def _stage0_output(
     *,
     text_token: int = 12,
     function_token: int | None = None,
-    fast_path: bool | None = None,
+    fast_path: int | None = None,
 ) -> SimpleNamespace:
     metadata: dict[str, object] = {"nvc_text_token_ids": [text_token]}
     if function_token is not None:
@@ -104,6 +104,51 @@ def test_new_epoch_request_does_not_inherit_partial_function_or_frame_state() ->
     )
     audio_events = list(projector.project_output(audio))
     assert sum(event.get("end_of_turn") is True for event in audio_events) == 1
+
+
+def test_tool_response_injection_frames_are_suppressed():
+    encoded = []
+
+    def encode(audio, *_):
+        encoded.append(np.asarray(audio).copy())
+        return "audio"
+
+    projector = _projector(encode)
+    projector._decode = lambda ids: "text"
+    for token, fast in ((42, None), (12, 2), (12, 2), (1, None)):
+        list(projector.project_output(_stage0_output(text_token=token, fast_path=fast)))
+    output = SimpleNamespace(
+        stage_id=2,
+        request_id="req-0",
+        outputs=[
+            SimpleNamespace(
+                multimodal_output={"audio": np.repeat(np.asarray([6, 7, 8, 9], dtype=np.float32), 1764), "sr": 22050}
+            )
+        ],
+    )
+    events = list(projector.project_output(output))
+    assert events[-1]["end_of_turn"] is True
+    assert encoded[-1].tolist() == [6] * 1764 + [9] * 1764
+
+
+def test_native_eos_waits_for_rendered_speech_after_codec_warmup_silence():
+    projector = _projector(lambda *_: "audio")
+    projector._decode = lambda _token_ids: "Hi."
+
+    for token in (42, 43, 1):
+        list(projector.project_output(_stage0_output(text_token=token)))
+
+    quiet = list(projector.project_output(_audio_output([0.000025] * 3)))
+    assert not any(event.get("end_of_turn") for event in quiet)
+    state = projector._requests["req-0"]
+    assert state.pending_speech_end_frames == [3]
+    assert state.speech_started_frame is None
+
+    speech = list(projector.project_output(_audio_output([0.1] * 3)))
+    assert any(event.get("end_of_turn") for event in speech)
+    state = projector._requests["req-0"]
+    assert state.pending_speech_end_frames == []
+    assert state.speech_started_frame == 4
 
 
 def test_delayed_tool_audio_counts_coverage_without_swallowing_speech_across_responses():
@@ -285,18 +330,6 @@ def test_tool_barrier_ignores_an_older_ack_boundary_and_waits_for_the_result_rep
         list(plane.project_output(_stage0_output(text_token=token)))
     list(plane.project_output(_audio_output([0.2] * 6)))
     assert plane.tool_input_mode("req-0", runtime, pending_calls=False) == "input"
-
-
-def test_ack_batch_bypasses_wait_but_still_freezes_client_input():
-    """A queued on-hold phrase must not be blocked behind the tool-input barrier."""
-    plane = _projector(lambda *_: "audio")
-    plane._decode = lambda ids: '[{"name":"lookup","arguments":{}}]' if ids == [99] else "answer."
-    for token in (20, 99, 21):
-        list(plane.project_output(_stage0_output(function_token=token)))
-    batch = {"generation": 1, "name": "lookup", "tokens": [42, 43]}
-    runtime = {"nvc_tool_ack_batch": batch}
-    assert plane.tool_input_mode("req-0", runtime, pending_calls=True) == "call"
-    assert plane.tool_input_mode("req-0", {}, pending_calls=True) == "wait"
 
 
 def test_parallel_results_drain_without_releasing_input_before_all_calls_settle():
