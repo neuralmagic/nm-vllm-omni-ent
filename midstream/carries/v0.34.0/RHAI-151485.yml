@@ -1,0 +1,46 @@
+schema: 1
+jira: RHAI-151485
+description: Adds the Nemotron VoiceChat v0.34.0 support package, including duplex lifecycle recovery, native tool input ordering, on-hold speech, rendered-speech completion, and CI/E2E coverage.
+upstream:
+  references:
+    - https://github.com/vllm-project/vllm-omni/pull/11099
+    - https://github.com/vllm-project/vllm-omni/pull/11148
+    - https://github.com/vllm-project/vllm-omni/pull/11222
+    - https://github.com/vllm-project/vllm-omni/pull/11485
+    - https://github.com/vllm-project/vllm-omni/pull/11290
+    - https://github.com/vllm-project/vllm-omni/pull/11108
+    - https://github.com/vllm-project/vllm-omni/pull/11486
+    - https://github.com/vllm-project/vllm-omni/pull/11844
+    - https://github.com/vllm-project/vllm-omni/pull/12273
+replay:
+  kind: commit
+  commits:
+    - 655c0bbbaa02534c39fc1ae0c1c9cac2381d42cc
+    - a1bc0c2aa2efdac4df08f2460f6d45e922fbc44c
+    - d098b6ba0794c125d5ff4b91438d2a01b86bce56
+    - f730472acee0d8f91c35c036bd98627bff82ffff
+    - 2616ceef7e38a090839e98f8e8ec3d86358a1d1b
+    - 26302d13aa062e91bcb155ce3c3181ae8e9076fc
+    - 266ab697790e0a44de98d2c4a30d24b63f3c5e7b
+    - 4f208c363f3fa59661283c54840b972ee971c6c0
+    - 7f61f98abf5f87c76ac14e907e964b3ce39e240b
+    - 192863bc633d803816d486ba2d7908b5ee0dd499
+    - c50c278ad95379bb6c91cb53c7ac57be09e0f1e6
+    - 4184fbea0e422921ef43e01d5748051b9b4a3170
+    - 21badfdec2a64cf37196a830c7f1613887870603
+    - e459a2acb70cefd234c3eaaa01e96dc5aa6d39c0
+    - f121f6247555eede424688190b4a8f619df7a4cf
+    - e386496334004123d7b620524c0482aa370cae99
+    - 81900a724e331a47f41bd6c8c83855db359f8994
+    - cd8208093761b72f0355e9737c946188778905a1
+    - fa9658f2aefc670a7349d6b199423d5a25621745
+    - 26f2162e9c4f14450367ed8b14c9ae0fb67b876b
+    - f23aecddb91db6b15fb0ff6cf64aca4d751b68a0
+validation:
+  - Build the v0.34.0 Midstream wheel and image and run the Nemotron VoiceChat CI lane.
+  - Run the Nemotron duplex lifecycle and online-serving E2E suites on an H100 or L40S deployment.
+  - Verify offline end-to-end inference, native tool input ordering, on-hold speech, delayed tool results, recovery audio, and rendered-speech EOS completion.
+retire_when: >-
+  A selected upstream release contains the referenced Nemotron VoiceChat PRs or
+  acceptable replacements, and the focused CI/E2E validation passes without the
+  Midstream delta.
