@@ -80,7 +80,7 @@ dev = [
     "opencc==1.4.1",
     "mistune==3.3.4", # for example tests
     "torchmetrics==1.9.0", # for accuracy similarity metrics
-    "ray[default]==2.56.1", # for RL test
+    "ray[default]==2.57.0", # for RL test
     "jiwer==3.0.5",
     "zhon==2.1.1",
     "zhconv==1.4.3",
