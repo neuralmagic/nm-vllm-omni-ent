@@ -133,6 +133,9 @@ class DuplexStagePort(ABC):
     def reserve_session(self, session_id: str) -> None:
         """Atomically reserve capacity, leaving none on error; legacy ports do nothing."""
 
+    async def release_session_state(self, session_id: str) -> None:
+        """Release model-owned state not tied to a scheduler window."""
+
     def release_session(self, session_id: str) -> None:
         """Idempotently release a session's replica reservation after cleanup."""
 
